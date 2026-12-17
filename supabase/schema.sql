@@ -6,6 +6,7 @@
 --   3. insert VAPID keys and a webhook_secret into public.push_config (never commit real values)
 --   4. deploy supabase/functions/send-push with JWT verification OFF
 -- Replace the project URL inside trg_push_notification() with your own.
+-- After this file, run supabase/migrations/20261217_finance_v2.sql (Liam view-only, edit/delete, cash sessions).
 
 -- ============ ENUMS ============
 create type public.user_role as enum ('boss','member');

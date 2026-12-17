@@ -41,6 +41,14 @@ A.toLocalInput = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset(
 A.today = () => A.toLocalInput().slice(0, 10);
 A.nameOf = id => id ? (A.team.find(p => p.id === id) || {}).full_name || 'Someone' : 'Outside business';
 A.bosses = () => A.team.filter(p => p.role === 'boss');
+// Finance entries can be added, edited and deleted only by Shifat and Sajjad (role member). Liam can only view.
+A.canFinance = () => !!A.me && A.me.role === 'member';
+A.errText = e => {
+  const m = (e && e.message) || String(e);
+  if (/row-level security|permission denied|Only Shifat/i.test(m)) return 'You don’t have permission to do that.';
+  if (/failed to fetch|network|load failed/i.test(m)) return 'No connection. Check your internet and try again.';
+  return m;
+};
 A.members = () => A.team.filter(p => p.role !== 'boss');
 A.debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
@@ -81,7 +89,7 @@ A.guard = (btn, fn) => async e => {
   if (e && e.preventDefault) e.preventDefault();
   if (btn.disabled) return;
   btn.disabled = true;
-  try { await fn(e); } catch (err) { A.toast(err.message || String(err), 'err'); } finally { btn.disabled = false; }
+  try { await fn(e); } catch (err) { A.toast(A.errText(err), 'err'); } finally { btn.disabled = false; }
 };
 
 /* ---------- cached reads (works offline with the last saved copy) ---------- */
@@ -244,7 +252,7 @@ A.subscribe = () => {
   if (A.channel) A.sb.removeChannel(A.channel);
   const refresh = A.debounce(() => { A.updateBadge(); if (A.onRefresh) A.onRefresh(); }, 400);
   const ch = A.sb.channel('triangle-live');
-  ['transactions', 'bookings', 'reminders', 'notices', 'reconciliations'].forEach(t =>
+  ['transactions', 'session_expenses', 'bookings', 'reminders', 'notices', 'reconciliations'].forEach(t =>
     ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, refresh));
   ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + A.me.id }, p => {
     A.toast(p.new.title + (p.new.body ? ': ' + p.new.body : ''));

@@ -137,5 +137,17 @@ textarea { resize: vertical; }
 .auth form { margin-top: 22px; }
 .auth .btn { width: 100%; }
 
+/* row with a small edit/delete menu button */
+.row-wrap { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.row-wrap:last-child { border-bottom: 0; }
+.row-wrap .row { flex: 1; min-width: 0; border-bottom: 0; }
+.kebab { flex: none; width: 40px; height: 44px; color: var(--muted); }
+.kv .kebab { height: 28px; width: 32px; margin: -4px -8px -4px 2px; vertical-align: middle; }
+.split { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.bk-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+.bk-row select, .bk-row input { margin-top: 0; }
+.bk-row input[name=desc] { grid-column: 1 / -1; }
+.hint.out { color: var(--out); }
+
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media print { .tabs, .top, .banner { display: none; } }

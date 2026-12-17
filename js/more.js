@@ -44,11 +44,18 @@ A.routes.notifications = async view => {
 const describe = a => {
   const d = a.details || {}, who = A.nameOf(a.user_id), n = d.new || d;
   if (a.entity_type === 'transactions') {
-    const lbl = (A.TYPES[d.txn_type] || {}).label || 'entry';
-    return a.action === 'reverse' ? `${who} reversed a ${lbl} of ${money(d.amount)}` : `${who} added ${lbl} of ${money(d.amount)}`;
+    const lbl = (A.TYPES[n.txn_type] || {}).label || 'entry';
+    if (a.action === 'void') return `${who} deleted ${lbl} of ${money(n.amount)}`;
+    if (a.action === 'update') return d.old && Number(d.old.amount) !== Number(n.amount) ? `${who} edited ${lbl}: ${money(d.old.amount)} to ${money(n.amount)}` : `${who} edited ${lbl} of ${money(n.amount)}`;
+    return a.action === 'reverse' ? `${who} reversed a ${lbl} of ${money(n.amount)}` : `${who} added ${lbl} of ${money(n.amount)}`;
+  }
+  if (a.entity_type === 'session_expenses') {
+    const what = `${n.category} ${money(n.amount)}`;
+    return a.action === 'void' ? `${who} deleted ${what} from a cash session` : a.action === 'update' ? `${who} edited ${what} in a cash session` : `${who} added ${what} to a cash session`;
   }
   if (a.entity_type === 'reconciliations') return `${who} counted ${A.nameOf(d.user_id)}’s cash at ${money(d.actual_amount)} (difference ${money(d.difference, true)})`;
   if (a.entity_type === 'bookings') {
+    if (a.action === 'delete') return `${who} deleted a booking at ${n.site_name}`;
     if (a.action === 'update') return d.old && d.old.status !== n.status ? `${who} changed a booking at ${n.site_name} to ${n.status.replace('_', ' ')}` : `${who} edited a booking at ${n.site_name}`;
     return `${who} booked a worker at ${n.site_name}`;
   }
@@ -88,7 +95,7 @@ A.routes.settings = async view => {
     <p class="muted" style="margin-top:18px">Triangle 1.0</p>`;
 
   $('#nameF').addEventListener('submit', A.guard($('#nameF button'), async () => {
-    const name = $('#nameF').name.value.trim();
+    const name = $('#nameF').elements.name.value.trim();
     const { error } = await A.sb.from('profiles').update({ full_name: name }).eq('id', A.me.id);
     if (error) throw error;
     A.me.full_name = name; const p = A.team.find(x => x.id === A.me.id); if (p) p.full_name = name; A.toast('Name saved', 'ok');

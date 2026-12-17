@@ -4,6 +4,7 @@ const { html, $, $$, money } = A;
 const STATUSES = ['pending', 'confirmed', 'started', 'completed', 'cancelled', 'no_show'];
 const sLabel = s => s.replace('_', ' ').replace(/^./, c => c.toUpperCase());
 const empty = t => html`<div class="empty">${t}</div>`;
+const kebab = (attr, id) => A.raw(`<button type="button" class="icon-btn kebab" data-${attr}="${A.esc(id)}" aria-label="Edit or delete">${A.ic('more')}</button>`);
 const backTo = base => () => { if (location.hash.startsWith(base + '/')) history.replaceState(null, '', base); };
 const statusSelect = cur => html`${STATUSES.map(s => html`<option value="${s}" ${cur === s ? 'selected' : ''}>${sLabel(s)}</option>`)}`;
 
@@ -32,10 +33,13 @@ A.routes.bookings = async (view, arg, nav) => {
     else if (bTab === 'upcoming') q = q.gte('booking_date', today).order('booking_date').limit(100);
     else q = q.lt('booking_date', today).order('booking_date', { ascending: false }).limit(100);
     const rows = await A.cached(`bookings:${bTab}:${today}`, () => q);
-    list.innerHTML = rows.length ? html`${rows.map(A.bookingLine)}` : empty(bTab === 'today' ? 'No workers booked for today.' : 'Nothing here yet.');
+    list.innerHTML = rows.length ? html`${rows.map(b => html`<div class="row-wrap">${A.bookingLine(b)}${kebab('bmenu', b.id)}</div>`)}` : empty(bTab === 'today' ? 'No workers booked for today.' : 'Nothing here yet.');
   };
   $$('[data-tab]', view).forEach(b => b.onclick = () => { bTab = b.dataset.tab; $$('[data-tab]', view).forEach(x => x.classList.toggle('on', x === b)); load(); });
-  list.addEventListener('click', e => { const w = e.target.closest('[data-worker]'); if (w) openWorker(w.dataset.worker); });
+  list.addEventListener('click', e => {
+    const w = e.target.closest('[data-worker]'), k = e.target.closest('[data-bmenu]');
+    if (k) openBookingMenu(k.dataset.bmenu); else if (w) openWorker(w.dataset.worker);
+  });
   A.onRefresh = load;
   await load();
   if (nav && arg) openBooking(arg);
@@ -87,6 +91,7 @@ async function openBooking(id) {
       <label>Feedback on this job<textarea name="feedback" rows="2">${b.feedback || ''}</textarea></label>
       <label>Rating<select name="rating"><option value="">No rating</option>${[5, 4, 3, 2, 1].map(n => html`<option value="${n}" ${b.rating === n ? 'selected' : ''}>${n} of 5</option>`)}</select></label>
       <button class="btn primary" type="submit" style="width:100%">Save changes</button></form>
+    <div class="actions"><button type="button" class="btn danger" data-del>Delete this booking</button></div>
     <div class="section"><h3>Previous work with ${b.workers.full_name}</h3></div>
     <div class="rows">${hist && hist.length ? hist.map(h => html`<div class="kv" style="display:block"><b style="font-size:15px;font-family:inherit">${h.site_name}</b>
       <div class="row-sub">${A.fdate(h.booking_date)}, ${sLabel(h.status)}${h.rating ? ', rated ' + h.rating + ' of 5' : ''}</div>${h.feedback ? html`<div class="row-sub">${h.feedback}</div>` : ''}</div>`) : empty('No earlier bookings for this worker.')}</div>`,
@@ -100,6 +105,19 @@ async function openBooking(id) {
     if (error) throw error;
     m.close(); A.toast('Booking updated', 'ok'); if (A.onRefresh) A.onRefresh();
   }));
+  $('[data-del]', m.body).onclick = () => { m.close(); deleteBooking(b.id); };
+}
+
+function openBookingMenu(id) {
+  const m = A.modal('Booking', html`<div class="actions"><button class="btn" data-edit>Edit</button><button class="btn danger" data-del>Delete</button></div>`);
+  $('[data-edit]', m.body).onclick = () => { m.close(); location.hash = '#/bookings/' + id; };
+  $('[data-del]', m.body).onclick = () => { m.close(); deleteBooking(id); };
+}
+async function deleteBooking(id) {
+  if (!(await A.confirm('Are you sure you want to delete this booking?', 'Delete'))) return;
+  const { error } = await A.sb.from('bookings').delete().eq('id', id);
+  if (error) { A.toast(A.errText(error), 'err'); return; }
+  A.toast('Booking deleted', 'ok'); if (A.onRefresh) A.onRefresh();
 }
 
 async function openWorker(id) {
@@ -119,7 +137,7 @@ async function openWorker(id) {
   m.body.addEventListener('click', e => { if (e.target.closest('a.row')) m.close(); });
   const f = $('form', m.body);
   f.addEventListener('submit', A.guard($('[type=submit]', f), async () => {
-    const { error } = await A.sb.from('workers').update({ full_name: f.name.value.trim(), phone: f.phone.value.trim() || null, notes: f.notes.value.trim() || null }).eq('id', id);
+    const { error } = await A.sb.from('workers').update({ full_name: f.elements.name.value.trim(), phone: f.phone.value.trim() || null, notes: f.notes.value.trim() || null }).eq('id', id);
     if (error) throw error;
     m.close(); A.toast('Worker saved', 'ok'); if (A.onRefresh) A.onRefresh();
   }));
@@ -135,7 +153,7 @@ A.routes.reminders = async (view, arg, nav) => {
   view.innerHTML = html`<div class="page-head"><h1>Reminders</h1><button class="btn primary" id="add">${A.ic('plus')} Add</button></div>
     <div class="seg">${[['open', 'Open'], ['done', 'Done'], ['all', 'All']].map(([k, l]) => html`<button data-tab="${k}" class="${rTab === k ? 'on' : ''}">${l}</button>`)}</div>
     <div class="rows" id="list"></div>`;
-  $('#add').onclick = openAddReminder;
+  $('#add').onclick = () => openReminderForm(null);
   const list = $('#list');
   const load = async () => {
     const [rows, views] = await Promise.all([
@@ -148,36 +166,55 @@ A.routes.reminders = async (view, arg, nav) => {
     ]);
     list.innerHTML = rows.length ? html`${rows.map(r => {
       const others = A.team.filter(p => p.id !== r.owner_id), seen = seenIds(views, r.id);
-      return html`<button class="row" data-rem="${r.id}"><div class="row-main">
+      const body = html`<button class="row" data-rem="${r.id}"><div class="row-main">
         <div class="row-title">${r.title}${prioTag(r.priority)}${r.display_status === 'overdue' ? html`<span class="tag urgent">Overdue</span>` : ''}${r.status === 'completed' ? html`<span class="tag ok">Done</span>` : ''}</div>
         <div class="row-sub">${A.fdt(r.due_at)}, ${r.visibility === 'shared' ? `shared, seen by ${others.filter(p => seen.has(p.id)).length} of ${others.length}` : 'only you'}</div></div></button>`;
+      return html`<div class="row-wrap">${body}${kebab('rmenu', r.id)}</div>`;
     })}` : empty(rTab === 'done' ? 'Nothing completed yet.' : 'No open reminders.');
   };
   $$('[data-tab]', view).forEach(b => b.onclick = () => { rTab = b.dataset.tab; $$('[data-tab]', view).forEach(x => x.classList.toggle('on', x === b)); load(); });
-  list.addEventListener('click', e => { const r = e.target.closest('[data-rem]'); if (r) openReminder(r.dataset.rem); });
+  list.addEventListener('click', e => {
+    const r = e.target.closest('[data-rem]'), k = e.target.closest('[data-rmenu]');
+    if (k) openReminderMenu(k.dataset.rmenu); else if (r) openReminder(r.dataset.rem);
+  });
   A.onRefresh = load;
   await load();
   if (nav && arg) openReminder(arg);
 };
 
-function openAddReminder() {
+async function openReminderMenu(id) {
+  const { data: r } = await A.sb.from('reminders_with_status').select('*').eq('id', id).maybeSingle();
+  if (!r) { A.toast('Reminder not found', 'err'); return; }
+  const mine = r.owner_id === A.me.id;
+  const m = A.modal(r.title, html`<div class="actions"><button class="btn" data-edit>Edit</button>${mine ? html`<button class="btn danger" data-del>Delete</button>` : ''}</div>`);
+  $('[data-edit]', m.body).onclick = () => { m.close(); openReminderForm(r); };
+  const d = $('[data-del]', m.body);
+  if (d) d.onclick = async () => {
+    m.close();
+    if (!(await A.confirm('Are you sure you want to delete this reminder?', 'Delete'))) return;
+    const { error } = await A.sb.from('reminders').delete().eq('id', id);
+    if (error) A.toast(A.errText(error), 'err'); else { A.toast('Reminder deleted', 'ok'); if (A.onRefresh) A.onRefresh(); }
+  };
+}
+
+function openReminderForm(ex) {
+  const edit = !!ex, mine = !edit || ex.owner_id === A.me.id;
   const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0);
-  const m = A.modal('New reminder', html`<form class="form">
-    <label>Title<input name="title" required maxlength="140" placeholder="For example: Contact all new workers"></label>
-    <label>Details<textarea name="description" rows="2"></textarea></label>
-    <label>Remind me at<input name="due" type="datetime-local" value="${A.toLocalInput(d)}" required></label>
-    <div class="grid2"><label>Priority<select name="priority"><option value="normal">Normal</option><option value="important">Important</option><option value="urgent">Urgent</option></select></label>
-      <label>Type<select name="rtype">${REM_TYPES.map(t => html`<option>${t}</option>`)}</select></label></div>
-    <label>Who sees it<select name="visibility"><option value="personal">Only me</option><option value="shared">All three of us</option></select></label>
-    <button class="btn primary" type="submit" style="width:100%">Save reminder</button></form>`);
+  const m = A.modal(edit ? 'Edit reminder' : 'New reminder', html`<form class="form">
+    <label>Title<input name="title" required maxlength="140" value="${edit ? ex.title : ''}" placeholder="For example: Contact all new workers"></label>
+    <label>Details<textarea name="description" rows="2">${edit ? ex.description || '' : ''}</textarea></label>
+    <label>Remind me at<input name="due" type="datetime-local" value="${A.toLocalInput(edit ? new Date(ex.due_at) : d)}" required></label>
+    <div class="grid2"><label>Priority<select name="priority">${['normal', 'important', 'urgent'].map(p => html`<option value="${p}" ${edit && ex.priority === p ? 'selected' : ''}>${sLabel(p)}</option>`)}</select></label>
+      <label>Type<select name="rtype">${REM_TYPES.map(t => html`<option ${edit && ex.reminder_type === t ? 'selected' : ''}>${t}</option>`)}</select></label></div>
+    ${mine ? html`<label>Who sees it<select name="visibility"><option value="personal" ${edit && ex.visibility === 'personal' ? 'selected' : ''}>Only me</option><option value="shared" ${edit && ex.visibility === 'shared' ? 'selected' : ''}>All three of us</option></select></label>` : ''}
+    <button class="btn primary" type="submit" style="width:100%">${edit ? 'Save changes' : 'Save reminder'}</button></form>`);
   const f = $('form', m.body);
   f.addEventListener('submit', A.guard($('[type=submit]', f), async () => {
-    const { error } = await A.sb.from('reminders').insert({
-      title: f.title.value.trim(), description: f.description.value.trim() || null, due_at: new Date(f.due.value).toISOString(),
-      priority: f.priority.value, reminder_type: f.rtype.value, visibility: f.visibility.value
-    });
+    const patch = { title: f.elements.title.value.trim(), description: f.description.value.trim() || null, due_at: new Date(f.due.value).toISOString(), priority: f.priority.value, reminder_type: f.rtype.value };
+    if (mine) patch.visibility = f.visibility.value;
+    const { error } = edit ? await A.sb.from('reminders').update(patch).eq('id', ex.id) : await A.sb.from('reminders').insert(patch);
     if (error) throw error;
-    m.close(); A.toast(f.visibility.value === 'shared' ? 'Shared reminder saved. The others have been notified.' : 'Reminder saved', 'ok'); if (A.onRefresh) A.onRefresh();
+    m.close(); A.toast(edit ? 'Reminder updated' : (patch.visibility === 'shared' ? 'Shared reminder saved. The others have been notified.' : 'Reminder saved'), 'ok'); if (A.onRefresh) A.onRefresh();
   }));
 }
 
@@ -197,8 +234,9 @@ async function openReminder(id) {
       ${r.status === 'completed' ? html`<div><dt>Completed by</dt><dd>${A.nameOf(r.completed_by)}, ${A.fdt(r.completed_at)}</dd></div>` : ''}
       ${r.visibility === 'shared' ? A.team.filter(p => p.id !== r.owner_id).map(p => html`<div><dt>${p.full_name}</dt><dd>${seen.has(p.id) ? 'Seen' : 'Not seen yet'}</dd></div>`) : html`<div><dt>Visible to</dt><dd>Only you</dd></div>`}</dl>
     ${r.description ? html`<p>${r.description}</p>` : ''}
-    <div class="actions"><button class="btn primary" data-toggle>${r.status === 'completed' ? 'Reopen' : 'Mark complete'}</button>${mine ? html`<button class="btn danger" data-del>Delete</button>` : ''}</div>`,
+    <div class="actions"><button class="btn primary" data-toggle>${r.status === 'completed' ? 'Reopen' : 'Mark complete'}</button><button class="btn" data-edit>Edit</button>${mine ? html`<button class="btn danger" data-del>Delete</button>` : ''}</div>`,
     { onClose: backTo('#/reminders') });
+  $('[data-edit]', m.body).onclick = () => { m.close(); openReminderForm(r); };
   const tg = $('[data-toggle]', m.body);
   tg.addEventListener('click', A.guard(tg, async () => {
     const patch = r.status === 'completed' ? { status: 'pending', completed_by: null, completed_at: null } : { status: 'completed', completed_by: A.me.id, completed_at: new Date().toISOString() };
@@ -218,7 +256,7 @@ async function openReminder(id) {
 /* ================= NOTICE BOARD ================= */
 A.routes.notices = async (view, arg, nav) => {
   view.innerHTML = html`<div class="page-head"><h1>Notice board</h1><button class="btn primary" id="add">${A.ic('plus')} Post</button></div><div class="rows" id="list"></div>`;
-  $('#add').onclick = openAddNotice;
+  $('#add').onclick = () => openNoticeForm(null);
   const list = $('#list');
   const load = async () => {
     const [rows, reads] = await Promise.all([
@@ -228,36 +266,56 @@ A.routes.notices = async (view, arg, nav) => {
     list.innerHTML = rows.length ? html`${rows.map(n => {
       const seen = new Set(reads.filter(x => x.notice_id === n.id).map(x => x.user_id));
       const unread = n.owner_id !== A.me.id && !seen.has(A.me.id);
-      return html`<button class="row" data-notice="${n.id}"><div class="row-main"><div class="row-title">${unread ? html`<span class="dot" title="Unread"></span>` : ''}${n.title}${prioTag(n.priority)}${n.visibility === 'personal' ? html`<span class="tag">Only you</span>` : ''}</div>
+      const body = html`<button class="row" data-notice="${n.id}"><div class="row-main"><div class="row-title">${unread ? html`<span class="dot" title="Unread"></span>` : ''}${n.title}${prioTag(n.priority)}${n.visibility === 'personal' ? html`<span class="tag">Only you</span>` : ''}</div>
         <div class="row-sub clip">${n.body || ''}</div><div class="row-sub">${A.nameOf(n.owner_id)}, ${A.fdt(n.created_at)}</div></div></button>`;
+      return n.owner_id === A.me.id ? html`<div class="row-wrap">${body}${kebab('nmenu', n.id)}</div>` : body;
     })}` : empty('No notices yet.');
   };
-  list.addEventListener('click', e => { const n = e.target.closest('[data-notice]'); if (n) openNotice(n.dataset.notice); });
+  list.addEventListener('click', e => {
+    const n = e.target.closest('[data-notice]'), k = e.target.closest('[data-nmenu]');
+    if (k) openNoticeMenu(k.dataset.nmenu); else if (n) openNotice(n.dataset.notice);
+  });
   A.onRefresh = load;
   await load();
   if (nav && arg) openNotice(arg);
 };
 
-function openAddNotice() {
-  const m = A.modal('Post a notice', html`<form class="form">
-    <label>Title<input name="title" required maxlength="140"></label>
-    <label>Message<textarea name="body" rows="4"></textarea></label>
-    <div class="grid2"><label>Priority<select name="priority"><option value="normal">Normal</option><option value="important">Important</option><option value="urgent">Urgent</option></select></label>
-      <label>Who sees it<select name="visibility"><option value="shared">All three of us</option><option value="personal">Only me</option></select></label></div>
+async function openNoticeMenu(id) {
+  const { data: n } = await A.sb.from('notices').select('*').eq('id', id).maybeSingle();
+  if (!n) { A.toast('Notice not found', 'err'); return; }
+  const m = A.modal(n.title, html`<div class="actions"><button class="btn" data-edit>Edit</button><button class="btn danger" data-del>Delete</button></div>`);
+  $('[data-edit]', m.body).onclick = () => { m.close(); openNoticeForm(n); };
+  $('[data-del]', m.body).onclick = async () => {
+    m.close();
+    if (!(await A.confirm('Are you sure you want to delete this notice?', 'Delete'))) return;
+    const { error } = await A.sb.from('notices').delete().eq('id', id);
+    if (error) A.toast(A.errText(error), 'err'); else { A.toast('Notice deleted', 'ok'); if (A.onRefresh) A.onRefresh(); }
+  };
+}
+
+function openNoticeForm(ex) {
+  const edit = !!ex;
+  const m = A.modal(edit ? 'Edit notice' : 'Post a notice', html`<form class="form">
+    <label>Title<input name="title" required maxlength="140" value="${edit ? ex.title : ''}"></label>
+    <label>Message<textarea name="body" rows="4">${edit ? ex.body || '' : ''}</textarea></label>
+    <div class="grid2"><label>Priority<select name="priority">${['normal', 'important', 'urgent'].map(p => html`<option value="${p}" ${edit && ex.priority === p ? 'selected' : ''}>${sLabel(p)}</option>`)}</select></label>
+      <label>Who sees it<select name="visibility"><option value="shared" ${edit && ex.visibility === 'personal' ? '' : 'selected'}>All three of us</option><option value="personal" ${edit && ex.visibility === 'personal' ? 'selected' : ''}>Only me</option></select></label></div>
     <label>Attachment (optional)<input name="file" type="file" accept="image/*,application/pdf"></label>
-    <label class="inline" id="notifyW"><input type="checkbox" name="notify" checked> Send a push notification to everyone</label>
-    <button class="btn primary" type="submit" style="width:100%">Post notice</button></form>`);
+    ${edit && ex.attachment_path ? html`<p class="hint">A file is already attached. Pick a new one only to replace it.</p>` : ''}
+    ${edit ? '' : html`<label class="inline" id="notifyW"><input type="checkbox" name="notify" checked> Send a push notification to everyone</label>`}
+    <button class="btn primary" type="submit" style="width:100%">${edit ? 'Save changes' : 'Post notice'}</button></form>`);
   const f = $('form', m.body);
-  f.visibility.addEventListener('change', () => { $('#notifyW', f).hidden = f.visibility.value !== 'shared'; });
+  if (!edit) f.visibility.addEventListener('change', () => { $('#notifyW', f).hidden = f.visibility.value !== 'shared'; });
   f.addEventListener('submit', A.guard($('[type=submit]', f), async () => {
-    if (!navigator.onLine) throw new Error('Posting needs an internet connection.');
+    if (!navigator.onLine) throw new Error('Saving a notice needs an internet connection.');
     const file = f.file.files[0];
-    const { error } = await A.sb.from('notices').insert({
-      title: f.title.value.trim(), body: f.body.value.trim() || null, priority: f.priority.value, visibility: f.visibility.value,
-      attachment_path: file ? await A.upload(file) : null, notify_all: f.visibility.value === 'shared' && f.notify.checked
-    });
+    const patch = { title: f.elements.title.value.trim(), body: f.body.value.trim() || null, priority: f.priority.value, visibility: f.visibility.value };
+    if (file) patch.attachment_path = await A.upload(file);
+    let error;
+    if (edit) ({ error } = await A.sb.from('notices').update(patch).eq('id', ex.id));
+    else ({ error } = await A.sb.from('notices').insert({ ...patch, attachment_path: patch.attachment_path || null, notify_all: f.visibility.value === 'shared' && f.notify.checked }));
     if (error) throw error;
-    m.close(); A.toast('Notice posted', 'ok'); if (A.onRefresh) A.onRefresh();
+    m.close(); A.toast(edit ? 'Notice updated' : 'Notice posted', 'ok'); if (A.onRefresh) A.onRefresh();
   }));
 }
 
@@ -276,8 +334,10 @@ async function openNotice(id) {
     ${n.body ? html`<p style="white-space:pre-wrap;margin:10px 0">${n.body}</p>` : ''}
     ${url ? (A.isImage(n.attachment_path) ? html`<a href="${url}" target="_blank" rel="noopener"><img class="receipt" src="${url}" alt="Attachment"></a>` : html`<p><a href="${url}" target="_blank" rel="noopener">Open attachment</a></p>`) : ''}
     ${n.visibility === 'shared' ? html`<dl class="facts">${A.team.filter(p => p.id !== n.owner_id).map(p => html`<div><dt>${p.full_name}</dt><dd>${seen.has(p.id) ? 'Seen' : 'Not seen yet'}</dd></div>`)}</dl>` : ''}
-    ${mine ? html`<div class="actions"><button class="btn danger" data-del>Delete notice</button></div>` : ''}`,
+    ${mine ? html`<div class="actions"><button class="btn" data-edit>Edit</button><button class="btn danger" data-del>Delete notice</button></div>` : ''}`,
     { onClose: backTo('#/notices') });
+  const ed = $('[data-edit]', m.body);
+  if (ed) ed.onclick = () => { m.close(); openNoticeForm(n); };
   const del = $('[data-del]', m.body);
   if (del) del.addEventListener('click', A.guard(del, async () => {
     if (!(await A.confirm('Delete this notice for everyone?', 'Delete'))) return;

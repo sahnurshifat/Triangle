@@ -1,5 +1,5 @@
 // Bump VERSION whenever you deploy new code so phones pick it up.
-const VERSION = 'triangle-v1';
+const VERSION = 'triangle-v2';
 const SHELL = ['./', 'index.html', 'css/styles.css', 'js/config.js', 'js/core.js', 'js/finance.js', 'js/team.js',
   'js/reports.js', 'js/more.js', 'js/main.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const LIBS = [
